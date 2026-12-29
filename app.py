@@ -2,30 +2,33 @@ import streamlit as st
 import time
 import re
 import requests
-from groq import Groq, RateLimitError
+from openai import OpenAI
 from fpdf import FPDF
 
 # --- PAGE CONFIG ---
 st.set_page_config(page_title="Deep Dive Analyst", layout="wide")
 st.title("🧠 Deep Dive Analyst: Logic & Context Extractor")
-st.caption("Powered by Qwen 2.5 via Groq")
+st.caption("Powered by Qwen 2.5 72B via OpenRouter")
 
 # --- API SETUP ---
 try:
-    GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
+    OPENROUTER_API_KEY = st.secrets["OPENROUTER_API_KEY"]
     RAPIDAPI_KEY = st.secrets["RAPIDAPI_KEY"]
 except:
-    GROQ_API_KEY = st.sidebar.text_input("Enter your Groq API Key:", type="password")
+    OPENROUTER_API_KEY = st.sidebar.text_input("Enter your OpenRouter API Key:", type="password")
     RAPIDAPI_KEY = st.sidebar.text_input("Enter your RapidAPI Key:", type="password")
 
-if not GROQ_API_KEY or not RAPIDAPI_KEY:
-    st.warning("Please enter your Groq and RapidAPI keys in the sidebar to begin.")
+if not OPENROUTER_API_KEY or not RAPIDAPI_KEY:
+    st.warning("Please enter your OpenRouter and RapidAPI keys in the sidebar to begin.")
     st.stop()
 
-client = Groq(api_key=GROQ_API_KEY)
+# Point the OpenAI-compatible client at OpenRouter
+client = OpenAI(
+    base_url="https://openrouter.ai/api/v1",
+    api_key=OPENROUTER_API_KEY,
+)
 
 # --- RAPIDAPI TRANSCRIPT SOURCES ---
-# Updated to use the FULL URL as required by your specific API snippets.
 TRANSCRIPT_APIS = [
     {
         "name": "Solid API (Youtube Transcript)",
@@ -111,7 +114,6 @@ def get_transcript(video_url, video_id):
     for api in TRANSCRIPT_APIS:
         headers["X-RapidAPI-Host"] = api["host"]
         try:
-            # Dynamically replace placeholders with the actual URL or ID
             params = {}
             for k, v in api["params"].items():
                 if v == "{FULL_URL}":
@@ -130,48 +132,52 @@ def get_transcript(video_url, video_id):
             continue
     return "Error: all transcript APIs failed for this video."
 
+def _chat_with_retry(messages, temperature=0.3):
+    """Shared retry helper so both summarizer and chat survive transient 429s."""
+    for attempt in range(4):
+        try:
+            resp = client.chat.completions.create(
+                model="qwen/qwen-2.5-72b-instruct",
+                messages=messages,
+                temperature=temperature,
+            )
+            return resp.choices[0].message.content
+        except Exception as e:
+            msg = str(e).lower()
+            if ("429" in msg or "rate" in msg or "overloaded" in msg) and attempt < 3:
+                time.sleep(10 * (attempt + 1))
+                continue
+            return f"Error: {e}"
+    return "Error: rate limit exceeded. Try again in a minute."
+
 def summarize_text(text, category):
     system_prompt = get_system_prompt(category)
-    max_retries = 3
-    
-    for attempt in range(max_retries):
-        try:
-            chat_completion = client.chat.completions.create(
-                model="qwen/qwen3.8-27b", 
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Analyze the following transcript:\n\n{text[:25000]}"} 
-                ],
-                temperature=0.3,
-            )
-            return chat_completion.choices[0].message.content
-            
-        except RateLimitError:
-            if attempt < max_retries - 1:
-                wait_time = 15 * (attempt + 1)
-                print(f"Groq rate limit hit. Waiting {wait_time} seconds...")
-                time.sleep(wait_time)
-            else:
-                return "Error: Groq rate limit exceeded. Please try again in a few minutes."
+    return _chat_with_retry([
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": f"Analyze the following transcript:\n\n{text[:25000]}"},
+    ])
 
 def generate_pdf(summaries_dict):
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     
     for (title, channel), content in summaries_dict.items():
-        
         pdf.add_page()
+
         pdf.set_font("Helvetica", "B", 16)
         safe_title = title.encode('latin-1', 'replace').decode('latin-1')
+        pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 10, safe_title)
-        
+
         pdf.set_font("Helvetica", "I", 12)
         safe_channel = channel.encode('latin-1', 'replace').decode('latin-1')
+        pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 8, f"Channel / Interviewer: {safe_channel}")
         pdf.ln(5)
-        
+
         pdf.set_font("Helvetica", "", 11)
         safe_content = content.encode('latin-1', 'replace').decode('latin-1')
+        pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 6, safe_content)
         
     pdf_output = pdf.output(dest='S').encode('latin-1')
@@ -182,7 +188,7 @@ category = st.selectbox("Select Analysis Category:", ["Geopolitical Events", "Ma
 urls_input = st.text_area("Paste your list of YouTube URLs here (one per line):", height=150)
 
 if st.button("Generate Deep Dive Report"):
-    if not urls_input or not GROQ_API_KEY or not RAPIDAPI_KEY:
+    if not urls_input or not OPENROUTER_API_KEY or not RAPIDAPI_KEY:
         st.error("Please provide URLs and API keys.")
     else:
         urls = [url.strip() for url in urls_input.split('\n') if url.strip()]
@@ -197,15 +203,13 @@ if st.button("Generate Deep Dive Report"):
                     
                 st.write(f"📥 Fetching metadata and transcript for {vid_id}...")
                 title, channel = get_video_metadata(url)
-                
-                # UPDATED: Pass both the full URL and the video ID
                 transcript = get_transcript(url, vid_id)
                 
                 if transcript.startswith("Error"):
                     st.write(f"❌ {transcript} for {vid_id}")
                     continue
                     
-                st.write(f"🧠 Qwen is analyzing logic and context for '{title}'...")
+                st.write(f"🧠 Qwen 72B is analyzing logic and context for '{title}'...")
                 summary = summarize_text(transcript, category)
                 
                 summaries[(title, channel)] = summary
@@ -227,7 +231,6 @@ if st.button("Generate Deep Dive Report"):
                 mime="application/pdf"
             )
             
-            # Display summaries on screen
             for (title, channel), content in summaries.items():
                 st.markdown(f"### {title}")
                 st.caption(f"Channel: {channel}")
@@ -260,26 +263,9 @@ if 'summaries' in st.session_state and st.session_state.summaries:
                 for vid_title, transcript in st.session_state.transcripts.items():
                     context += f"--- {vid_title} ---\n{transcript[:5000]}...\n\n"
                 
-                # Chat with retry logic
-                response = ""
-                for attempt in range(3):
-                    try:
-                        chat_response = client.chat.completions.create(
-                            model="qwen/qwen3.8-27b",
-                            messages=[
-                                {"role": "system", "content": f"You are an expert analyst. Use the provided transcripts to answer the user's questions deeply, focusing on the speaker's underlying logic and context. Category: {st.session_state.category}. Do not hallucinate."},
-                                {"role": "user", "content": f"{context}\n\nUser Question: {prompt}"}
-                            ]
-                        )
-                        response = chat_response.choices[0].message.content
-                        break # Success, exit the retry loop
-                    except RateLimitError:
-                        wait_time = 15 * (attempt + 1)
-                        print(f"Chat rate limit hit. Waiting {wait_time} seconds...")
-                        time.sleep(wait_time)
-                
-                if not response:
-                    response = "Error: Rate limit exceeded. Please wait a moment and ask again."
-                    
+                response = _chat_with_retry([
+                    {"role": "system", "content": f"You are an expert analyst. Use the provided transcripts to answer the user's questions deeply, focusing on the speaker's underlying logic and context. Category: {st.session_state.category}. Do not hallucinate."},
+                    {"role": "user", "content": f"{context}\n\nUser Question: {prompt}"},
+                ], temperature=0.4)
                 st.markdown(response)
         st.session_state.messages.append({"role": "assistant", "content": response})

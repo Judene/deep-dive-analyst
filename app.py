@@ -137,7 +137,7 @@ def summarize_text(text, category):
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": f"Analyze the following transcript:\n\n{text[:25000]}"} 
         ],
-        model="qwen-2.5-32b-instruct",
+        model="qwen/qwen3.8-27b",
         temperature=0.3,
     )
     return chat_completion.choices[0].message.content
@@ -250,7 +250,7 @@ if 'summaries' in st.session_state and st.session_state.summaries:
                     context += f"--- {vid_title} ---\n{transcript[:5000]}...\n\n"
                 
                 chat_response = client.chat.completions.create(
-                    model="qwen-2.5-32b-instruct",
+                    model="qwen/qwen3.8-27b",
                     messages=[
                         {"role": "system", "content": f"You are an expert analyst. Use the provided transcripts to answer the user's questions deeply, focusing on the speaker's underlying logic and context. Category: {st.session_state.category}. Do not hallucinate."},
                         {"role": "user", "content": f"{context}\n\nUser Question: {prompt}"}

@@ -78,47 +78,51 @@ def get_video_metadata(url):
 
 def get_transcript(video_id):
     url = f"https://www.youtube.com/watch?v={video_id}"
-    # Attempt 1: youtube-transcript-api (new v1.x syntax)
-    try:
-        fetched = YouTubeTranscriptApi().fetch(video_id, languages=['en'])
-        text = " ".join([s.text for s in fetched]).strip()
-        if text:
-            return text
-    except Exception:
-        pass
-    # Attempt 2: yt-dlp auto-subtitles (robust against cloud IP blocks)
-    try:
-        ydl_opts = {
-            'skip_download': True,
-            'writesubtitles': True,
-            'writeautomaticsub': True,
-            'subtitleslangs': ['en', 'en-US', 'en-GB'],
-            'subtitlesformat': 'vtt',
-            'outtmpl': '%(id)s.%(ext)s',
-            'quiet': True,
-            'no_warnings': True,
-        }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-        req_subs = info.get('requested_subtitles') or {}
-        vtt_path = next((d['filepath'] for d in req_subs.values() if d.get('filepath')), None)
-        if vtt_path and os.path.exists(vtt_path):
-            with open(vtt_path, 'r', encoding='utf-8', errors='ignore') as f:
-                raw = f.read()
-            lines = []
-            for line in raw.splitlines():
-                line = line.strip()
-                if (not line or '-->' in line or line.upper().startswith('WEBVTT')
-                    or line.startswith('Kind:') or line.startswith('Language:')
-                    or line.isdigit()):
-                    continue
-                lines.append(line)
-            text = " ".join(lines).strip()
+    
+    # Attempt 1: youtube-transcript-api
+    for attempt in range(3):
+        try:
+            fetched = YouTubeTranscriptApi().fetch(video_id, languages=['en'])
+            text = " ".join([s.text for s in fetched]).strip()
             if text:
                 return text
-    except Exception as e:
-        return f"Error fetching transcript: {e}"
-    return "Error fetching transcript: no subtitles available"
+        except Exception as e:
+            if "429" in str(e) or "Too Many" in str(e):
+                time.sleep(20 * (attempt + 1)) # Wait longer if blocked
+                continue
+            break
+
+    # Attempt 2: yt-dlp fallback
+    for attempt in range(3):
+        try:
+            ydl_opts = {
+                'skip_download': True, 'writesubtitles': True, 'writeautomaticsub': True,
+                'subtitleslangs': ['en', 'en-US'], 'subtitlesformat': 'vtt',
+                'outtmpl': '%(id)s.%(ext)s', 'quiet': True, 'no_warnings': True,
+            }
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            req_subs = info.get('requested_subtitles') or {}
+            vtt_path = next((d['filepath'] for d in req_subs.values() if d.get('filepath')), None)
+            if vtt_path and os.path.exists(vtt_path):
+                with open(vtt_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    raw = f.read()
+                lines = []
+                for line in raw.splitlines():
+                    line = line.strip()
+                    if (not line or '-->' in line or line.upper().startswith('WEBVTT')
+                        or line.startswith('Kind:') or line.startswith('Language:') or line.isdigit()):
+                        continue
+                    lines.append(line)
+                text = " ".join(lines).strip()
+                if text: return text
+        except Exception as e:
+            if "429" in str(e):
+                time.sleep(20 * (attempt + 1))
+                continue
+            return f"Error fetching transcript: {e}"
+            
+    return "Error fetching transcript: YouTube blocked this request."
 
 def summarize_text(text, category):
     system_prompt = get_system_prompt(category)
@@ -197,7 +201,7 @@ if st.button("Generate Deep Dive Report"):
                     st.session_state.transcripts = {}
                 st.session_state.transcripts[f"{title} ({channel})"] = transcript
                 
-                time.sleep(2) # Prevent YouTube rate limits
+                time.sleep(15)
                 
             status.update(label="Processing complete!", state="complete", expanded=False)
 

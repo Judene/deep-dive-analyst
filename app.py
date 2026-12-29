@@ -77,11 +77,48 @@ def get_video_metadata(url):
         return "Title Unavailable", "Channel Unavailable"
 
 def get_transcript(video_id):
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    # Attempt 1: youtube-transcript-api (new v1.x syntax)
     try:
-        transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=['en'])
-        return " ".join([entry['text'] for entry in transcript])
+        fetched = YouTubeTranscriptApi().fetch(video_id, languages=['en'])
+        text = " ".join([s.text for s in fetched]).strip()
+        if text:
+            return text
+    except Exception:
+        pass
+    # Attempt 2: yt-dlp auto-subtitles (robust against cloud IP blocks)
+    try:
+        ydl_opts = {
+            'skip_download': True,
+            'writesubtitles': True,
+            'writeautomaticsub': True,
+            'subtitleslangs': ['en', 'en-US', 'en-GB'],
+            'subtitlesformat': 'vtt',
+            'outtmpl': '%(id)s.%(ext)s',
+            'quiet': True,
+            'no_warnings': True,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        req_subs = info.get('requested_subtitles') or {}
+        vtt_path = next((d['filepath'] for d in req_subs.values() if d.get('filepath')), None)
+        if vtt_path and os.path.exists(vtt_path):
+            with open(vtt_path, 'r', encoding='utf-8', errors='ignore') as f:
+                raw = f.read()
+            lines = []
+            for line in raw.splitlines():
+                line = line.strip()
+                if (not line or '-->' in line or line.upper().startswith('WEBVTT')
+                    or line.startswith('Kind:') or line.startswith('Language:')
+                    or line.isdigit()):
+                    continue
+                lines.append(line)
+            text = " ".join(lines).strip()
+            if text:
+                return text
     except Exception as e:
         return f"Error fetching transcript: {e}"
+    return "Error fetching transcript: no subtitles available"
 
 def summarize_text(text, category):
     system_prompt = get_system_prompt(category)

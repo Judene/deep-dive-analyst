@@ -2,7 +2,7 @@ import streamlit as st
 import time
 import re
 import requests
-from groq import Groq
+from groq import Groq, RateLimitError
 from fpdf import FPDF
 
 # --- PAGE CONFIG ---
@@ -132,15 +132,27 @@ def get_transcript(video_url, video_id):
 
 def summarize_text(text, category):
     system_prompt = get_system_prompt(category)
-    chat_completion = client.chat.completions.create(
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Analyze the following transcript:\n\n{text[:25000]}"} 
-        ],
-        model="qwen/qwen3.8-27b",
-        temperature=0.3,
-    )
-    return chat_completion.choices[0].message.content
+    max_retries = 3
+    
+    for attempt in range(max_retries):
+        try:
+            chat_completion = client.chat.completions.create(
+                model="qwen/qwen3.8-27b", 
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": f"Analyze the following transcript:\n\n{text[:25000]}"} 
+                ],
+                temperature=0.3,
+            )
+            return chat_completion.choices[0].message.content
+            
+        except RateLimitError:
+            if attempt < max_retries - 1:
+                wait_time = 15 * (attempt + 1)
+                print(f"Groq rate limit hit. Waiting {wait_time} seconds...")
+                time.sleep(wait_time)
+            else:
+                return "Error: Groq rate limit exceeded. Please try again in a few minutes."
 
 def generate_pdf(summaries_dict):
     pdf = FPDF()
@@ -248,14 +260,26 @@ if 'summaries' in st.session_state and st.session_state.summaries:
                 for vid_title, transcript in st.session_state.transcripts.items():
                     context += f"--- {vid_title} ---\n{transcript[:5000]}...\n\n"
                 
-                chat_response = client.chat.completions.create(
-                    model="qwen/qwen3.8-27b",
-                    messages=[
-                        {"role": "system", "content": f"You are an expert analyst. Use the provided transcripts to answer the user's questions deeply, focusing on the speaker's underlying logic and context. Category: {st.session_state.category}. Do not hallucinate."},
-                        {"role": "user", "content": f"{context}\n\nUser Question: {prompt}"}
-                    ],
-                    temperature=0.4
-                )
-                response = chat_response.choices[0].message.content
+                # Chat with retry logic
+                response = ""
+                for attempt in range(3):
+                    try:
+                        chat_response = client.chat.completions.create(
+                            model="qwen/qwen3.8-27b",
+                            messages=[
+                                {"role": "system", "content": f"You are an expert analyst. Use the provided transcripts to answer the user's questions deeply, focusing on the speaker's underlying logic and context. Category: {st.session_state.category}. Do not hallucinate."},
+                                {"role": "user", "content": f"{context}\n\nUser Question: {prompt}"}
+                            ]
+                        )
+                        response = chat_response.choices[0].message.content
+                        break # Success, exit the retry loop
+                    except RateLimitError:
+                        wait_time = 15 * (attempt + 1)
+                        print(f"Chat rate limit hit. Waiting {wait_time} seconds...")
+                        time.sleep(wait_time)
+                
+                if not response:
+                    response = "Error: Rate limit exceeded. Please wait a moment and ask again."
+                    
                 st.markdown(response)
         st.session_state.messages.append({"role": "assistant", "content": response})

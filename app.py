@@ -146,9 +146,7 @@ def generate_pdf(summaries_dict):
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     
-    for metadata, content in summaries_dict.items():
-        title = metadata['title']
-        channel = metadata['channel']
+    for (title, channel), content in summaries_dict.items():
         
         pdf.add_page()
         pdf.set_font("Helvetica", "B", 16)
@@ -198,7 +196,7 @@ if st.button("Generate Deep Dive Report"):
                 st.write(f"🧠 Qwen is analyzing logic and context for '{title}'...")
                 summary = summarize_text(transcript, category)
                 
-                summaries[{'title': title, 'channel': channel}] = summary
+                summaries[(title, channel)] = summary
                 
                 if 'transcripts' not in st.session_state:
                     st.session_state.transcripts = {}
@@ -217,9 +215,10 @@ if st.button("Generate Deep Dive Report"):
                 mime="application/pdf"
             )
             
-            for metadata, content in summaries.items():
-                st.markdown(f"### {metadata['title']}")
-                st.caption(f"Channel: {metadata['channel']}")
+            # Display summaries on screen
+            for (title, channel), content in summaries.items():
+                st.markdown(f"### {title}")
+                st.caption(f"Channel: {channel}")
                 st.markdown(content)
                 st.divider()
             

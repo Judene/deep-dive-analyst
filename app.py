@@ -180,7 +180,6 @@ def generate_pdf(summaries_dict):
         pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 6, safe_content)
         
-    pdf_output = pdf.output(dest='S').encode('latin-1')
     return pdf_output
 
 # --- MAIN APP UI ---

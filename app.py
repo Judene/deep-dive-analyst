@@ -180,7 +180,8 @@ def generate_pdf(summaries_dict):
         pdf.set_x(pdf.l_margin)
         pdf.multi_cell(0, 6, safe_content)
         
-    return pdf_output
+    # This is the only line that changed!
+    return pdf.output()
 
 # --- MAIN APP UI ---
 category = st.selectbox("Select Analysis Category:", ["Geopolitical Events", "Macroeconomic Analysis"])
